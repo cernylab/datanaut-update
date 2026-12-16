@@ -62,9 +62,10 @@ python3 -m venv venv
 venv/bin/pip install -r scripts/requirements.txt
 ```
 
-The standalone [DNATCO](https://github.com/cernylab/dnatco) (needs [Node.js](https://nodejs.org)
->= 18; tested with 22) computes the valence geometry of every entry and the NtC
-assignment of entries without a DNATCO server file. Use the prebuilt release:
+The standalone [DNATCO](https://github.com/cernylab/dnatco) (needs
+[Node.js](https://nodejs.org) 18 or newer; tested with 22) computes the valence geometry
+of every entry and the NtC assignment of entries without a DNATCO server file. Use the
+prebuilt release:
 
 ```sh
 TAG=v5.0.20261126      # latest: https://github.com/cernylab/dnatco/releases/latest
