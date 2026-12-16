@@ -1,0 +1,2 @@
+gemmi>=0.7
+biopython>=1.80

@@ -1,0 +1,4 @@
+# entries excluded from all reference-set lists (update_eligibility.py: excluded_entry),
+# one PDB ID per line, reason after "#"
+2wna  # wrong connectivity in the deposited model (2026-11-15)
+7da7  # abasic structure (2026-11-15)

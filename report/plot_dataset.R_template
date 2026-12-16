@@ -1,0 +1,907 @@
+#!/usr/bin/env Rscript
+# Improved plotting template for RNA/DNA structure dataset analysis
+# Generated plots include proper titles, layouts, colors, and summary statistics
+#
+# Same as bin/plot_dataset.R_template of the datanaut-nf pipeline; includes a "list
+# checks" page from DATASET_list_summary.csv (written by extract_dataset.py).
+
+# Set UTF-8 encoding for proper display of special characters (e.g., Å)
+options(encoding="UTF-8")
+
+# Load data
+ntc <- read.csv("DATASET_NtC_stats.csv", sep=",", header=T)
+pairs <- read.csv("DATASET_pairs_stats.csv", sep=",", header=T)
+valence <- read.csv("DATASET_valence_stats.csv", sep=",", header=T)
+validation <- read.csv("DATASET_validation_stats.csv", sep=",", header=T)
+redcounts <- if (file.size("DATASET_redundant_stats.counts") > 0) {
+  read.csv("DATASET_redundant_stats.counts", header=F)
+} else data.frame(V1=numeric(0))
+methods <- read.csv("DATASET_methods_stats.csv", sep=",", header=T)
+
+# Dataset name for titles
+dataset_name <- "DATASET"
+
+# Color palette
+col_primary <- "#2E86AB"
+col_secondary <- "#A23B72"
+col_tertiary <- "#F18F01"
+col_quaternary <- "#C73E1D"
+col_gray <- "#6C757D"
+
+# Helper function to calculate mode from density
+calculate_mode <- function(x) {
+  x <- x[!is.na(x) & is.finite(x)]
+  if (length(x) < 3 || length(unique(x)) == 1) {
+    return(x[1])
+  }
+  tryCatch({
+    dens <- density(x, adjust=1.5)
+    mode_val <- dens$x[which.max(dens$y)]
+    return(mode_val)
+  }, error=function(e) {
+    # Fallback to simple mode (most frequent value)
+    ux <- unique(x)
+    ux[which.max(tabulate(match(x, ux)))]
+  })
+}
+
+# Helper function to add summary stats to plot including mode
+# SD removed as distributions are typically non-normal
+add_stats <- function(x, pos="topright", cex=0.8, show_mode=TRUE) {
+  x <- x[!is.na(x) & is.finite(x)]
+  if (length(x) > 0) {
+    if (show_mode && length(x) >= 3) {
+      mode_val <- calculate_mode(x)
+      stats_text <- sprintf("n=%d\nMean=%.2f\nMedian=%.2f\nMode=%.2f",
+                            length(x), mean(x), median(x), mode_val)
+    } else {
+      stats_text <- sprintf("n=%d\nMean=%.2f\nMedian=%.2f",
+                            length(x), mean(x), median(x))
+    }
+    legend(pos, legend=stats_text, bty="n", cex=cex)
+  }
+}
+
+# Helper function to create smart breaks for skewed data
+# Uses finer bins for low values, coarser for high values
+smart_breaks <- function(x, n_bins=30, log_scale=FALSE) {
+  x <- x[!is.na(x) & is.finite(x)]
+  if (length(x) == 0) return(NULL)
+
+  x_range <- range(x)
+
+  if (log_scale && x_range[1] > 0) {
+    # Logarithmic breaks for highly skewed data
+    breaks <- exp(seq(log(max(x_range[1], 0.01)), log(x_range[2]+0.1), length.out=n_bins+1))
+  } else if (x_range[2] > 10 * median(x)) {
+    # For right-skewed data: more bins at low values
+    # Use square root transformation for break spacing
+    max_val <- x_range[2]
+    sqrt_breaks <- seq(0, sqrt(max_val), length.out=n_bins+1)
+    breaks <- sqrt_breaks^2
+  } else {
+    # Regular breaks for non-skewed data
+    breaks <- seq(x_range[1], x_range[2], length.out=n_bins+1)
+  }
+
+  return(breaks)
+}
+
+# Helper function to compute comprehensive statistics for a numeric vector
+# Returns a one-row data.frame suitable for rbind-ing into a summary table
+compute_stats <- function(x, var_name="variable") {
+  x_all <- x
+  x <- x[!is.na(x)]
+  n_total <- length(x_all)
+  n_valid <- length(x)
+  n_missing <- sum(is.na(x_all))
+  n_zero <- sum(x == 0)
+
+  if (n_valid == 0) {
+    return(data.frame(
+      variable=var_name, n=n_total, n_valid=n_valid, n_missing=n_missing, n_zero=0,
+      min=NA, p5=NA, p10=NA, Q1=NA, median=NA, mean=NA, Q3=NA, p90=NA, p95=NA, max=NA,
+      sd=NA, var=NA, IQR=NA, range=NA, CV=NA, mode=NA, skewness_approx=NA,
+      stringsAsFactors=FALSE
+    ))
+  }
+
+  q <- quantile(x, probs=c(0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95), na.rm=TRUE)
+  m <- mean(x)
+  s <- sd(x)
+  iqr_val <- IQR(x)
+  mode_val <- if (n_valid >= 3 && length(unique(x)) > 1) calculate_mode(x) else NA
+
+  data.frame(
+    variable=var_name, n=n_total, n_valid=n_valid, n_missing=n_missing, n_zero=n_zero,
+    min=min(x), p5=q[1], p10=q[2], Q1=q[3], median=q[4], mean=m,
+    Q3=q[5], p90=q[6], p95=q[7], max=max(x),
+    sd=s, var=s^2, IQR=iqr_val, range=max(x)-min(x),
+    CV=if (m != 0) s/abs(m) else NA,
+    mode=mode_val,
+    skewness_approx=if (!is.na(s) && s > 0) 3*(m - q[4])/s else NA,
+    stringsAsFactors=FALSE, row.names=NULL
+  )
+}
+
+# Helper function to compute stats for multiple columns and return combined table
+compute_stats_table <- function(df, columns, group_label=NULL) {
+  rows <- lapply(columns, function(col) {
+    compute_stats(as.numeric(df[[col]]), var_name=col)
+  })
+  result <- do.call(rbind, rows)
+  if (!is.null(group_label)) {
+    result <- cbind(group=group_label, result, stringsAsFactors=FALSE)
+  }
+  result
+}
+
+# Helper function for better histograms with density overlay
+hist_with_density <- function(x, title, xlab, col=col_primary, xlim=NULL, breaks=50,
+                              use_smart_breaks=FALSE, log_scale=FALSE, log_y=FALSE,
+                              log_x=FALSE, exclude_zeros=FALSE) {
+  x_orig <- x
+  x <- x[!is.na(x) & is.finite(x)]
+
+  # Track zeros if excluding them (or if using log x-axis)
+  n_zeros <- 0
+  if (exclude_zeros || log_x) {
+    n_zeros <- sum(x == 0)
+    x <- x[x > 0]
+  }
+
+  if (length(x) == 0) {
+    plot.new()
+    text(0.5, 0.5, "No data available", cex=1.5)
+    title(main=title)
+    return()
+  }
+
+  # Handle edge case where all values are the same
+  if (length(unique(x)) == 1) {
+    plot.new()
+    if (exclude_zeros && n_zeros > 0) {
+      text(0.5, 0.5, sprintf("All non-zero = %.3f (n=%d)\n%d zeros excluded",
+                             x[1], length(x), n_zeros), cex=1.0)
+    } else {
+      text(0.5, 0.5, sprintf("All values = %.3f\n(n=%d)", x[1], length(x)), cex=1.2)
+    }
+    title(main=title)
+    return()
+  }
+
+  # Calculate xlim if not provided
+  if (is.null(xlim)) {
+    x_range <- range(x)
+    x_span <- diff(x_range)
+    if (x_span == 0) x_span <- 1
+    if (log_x) {
+      # For log x-axis, ensure xlim doesn't include 0
+      xlim <- c(max(x_range[1] * 0.5, 0.01), x_range[2] * 1.5)
+    } else {
+      xlim <- c(x_range[1] - 0.05*x_span, x_range[2] + 0.05*x_span)
+    }
+  }
+
+  # Use smart breaks for skewed data if requested
+  if (use_smart_breaks) {
+    breaks <- smart_breaks(x, n_bins=ifelse(is.numeric(breaks), breaks, 30), log_scale=log_scale)
+    if (is.null(breaks)) breaks <- 50
+  }
+
+  # Create histogram
+  # Use right=FALSE for consistent bin boundaries: [a,b) except last bin [a,b]
+  h <- hist(x, breaks=breaks, plot=FALSE, right=FALSE, include.lowest=TRUE)
+
+  # Plot with optional log y-axis
+  if (log_y) {
+    # For log scale, only plot non-empty bins
+    counts <- h$counts
+    mids <- h$mids
+    non_zero <- counts > 0
+
+    if (sum(non_zero) > 0) {
+      # Filter to non-zero bins only
+      counts_nz <- counts[non_zero]
+      mids_nz <- mids[non_zero]
+
+      # Determine y-axis limits - start at 0.5 for log scale
+      y_max <- max(counts_nz) * 1.5
+
+      # Determine nice axis labels (counts only, no 0)
+      max_count <- max(counts_nz)
+      if (max_count <= 10) {
+        axis_vals <- 1:ceiling(max_count)
+      } else if (max_count <= 50) {
+        axis_vals <- c(1, 2, 5, 10, 20, 50)[c(1, 2, 5, 10, 20, 50) <= max_count]
+      } else {
+        axis_vals <- c(1, 2, 5, 10, 20, 50, 100, 200, 500)[c(1, 2, 5, 10, 20, 50, 100, 200, 500) <= max_count]
+      }
+
+      # Determine log parameter
+      log_param <- if(log_x) "xy" else "y"
+
+      plot(mids_nz, counts_nz, type="h", lwd=8, col=col, lend=2,
+           main=title, xlab=xlab, ylab="Frequency (log scale)",
+           xlim=xlim, ylim=c(0.5, y_max), log=log_param,
+           las=1, cex.main=1.2, cex.axis=0.9, yaxt="n",
+           xaxt=if(log_x) "n" else "s")
+
+      # Add custom y-axis (integers only, no 0)
+      axis(2, at=axis_vals, labels=axis_vals, las=1)
+
+      # Add custom x-axis for log scale: 10^-N for <1, whole numbers for >=1
+      if (log_x) {
+        pow_lo <- floor(log10(xlim[1]))
+        pow_hi <- ceiling(log10(xlim[2]))
+        tick_pows <- pow_lo:pow_hi
+        tick_vals <- 10^tick_pows
+        tick_labels <- do.call(expression, lapply(tick_pows, function(p) {
+          if (p < 0) bquote(10^.(p))
+          else bquote(.(10^p))
+        }))
+        axis(1, at=tick_vals, labels=tick_labels, las=1, cex.axis=0.9)
+        # Minor ticks at 2, 5, 20, 50 (labels only where they fit, else just ticks)
+        minor_vals <- c(2, 5, 20, 50)
+        minor_vals <- minor_vals[minor_vals >= xlim[1] & minor_vals <= xlim[2]]
+        if (length(minor_vals) > 0) {
+          axis(1, at=minor_vals, labels=minor_vals, las=1, cex.axis=0.7, tcl=-0.3)
+        }
+      }
+
+      # Add points at bar tops
+      points(mids_nz, counts_nz, pch=20, col=col, cex=0.8)
+    } else {
+      # No data to plot
+      plot(0, 0, type="n", xlim=xlim, ylim=c(0.5, 10),
+           main=title, xlab=xlab, ylab="Frequency (log scale)",
+           log="y", las=1, cex.main=1.2, cex.axis=0.9)
+      text(mean(xlim), 2, "No data", cex=1.5, col="gray50")
+    }
+  } else {
+    hist(x, breaks=breaks, col=col, border="white",
+         main=title, xlab=xlab, ylab="Frequency", xlim=xlim,
+         las=1, cex.main=1.2, cex.axis=0.9)
+  }
+
+  # Add density curve (not for log y-axis)
+  if (!log_y && length(x) > 2 && length(unique(x)) > 1) {
+    tryCatch({
+      dens <- density(x, adjust=1.5)
+      lines(dens$x, dens$y * length(x) * diff(h$breaks)[1],
+            col=col_secondary, lwd=2)
+    }, error=function(e) {
+      # Skip density if it fails
+    })
+  }
+
+  # Add summary statistics
+  pos <- if(log_y) "topleft" else "topright"
+  add_stats(x, pos=pos, show_mode=TRUE)
+
+  # Add note about excluded zeros
+  if ((exclude_zeros || log_x) && n_zeros > 0) {
+    mtext(sprintf("%d zeros excluded (%.1f%%)", n_zeros, 100*n_zeros/length(x_orig)),
+          side=3, line=0, cex=0.8, col=col_quaternary)
+  }
+}
+
+# ============================================================================
+# EXPORT COMPREHENSIVE STATISTICS TO CSV
+# ============================================================================
+
+# --- NtC conformations ---
+ntc_stats <- compute_stats_table(ntc,
+  c("assigned_count", "nant_count", "pct_assigned", "pct_nant", "avg_confal"))
+write.csv(ntc_stats, file="DATASET_summary_ntc.csv", row.names=FALSE)
+
+# --- Base pairing ---
+pairs_stats <- compute_stats_table(pairs,
+  c("num_residues", "num_unpaired", "cWW_complementary_same_chain",
+    "other_pairs_same_chain", "cWW_complementary_cross_chain",
+    "other_pairs_cross_chain", "total_pairs",
+    "per_res_cWW_same", "per_res_other_same", "per_res_cWW_cross",
+    "per_res_other_cross", "per_res_unpaired"))
+write.csv(pairs_stats, file="DATASET_summary_pairs.csv", row.names=FALSE)
+
+# --- Valence geometry (angles and lengths separately) ---
+val_cols <- c("count_common", "count_rare", "count_ambiguous", "count_unique",
+              "count_preferred", "count_allowed", "count_of_concern",
+              "pct_common", "pct_rare", "pct_ambiguous", "pct_unique",
+              "pct_preferred", "pct_allowed", "pct_of_concern")
+val_angle_stats <- compute_stats_table(
+  valence[valence$type=="angle", ], val_cols, group_label="angle")
+val_length_stats <- compute_stats_table(
+  valence[valence$type=="length", ], val_cols, group_label="length")
+valence_stats_out <- rbind(val_angle_stats, val_length_stats)
+write.csv(valence_stats_out, file="DATASET_summary_valence.csv", row.names=FALSE)
+
+# --- Validation (split by score_type) ---
+val_metrics <- c("resolution", "avg_score", "fraction_unobserved")
+score_types <- unique(validation$score_type)
+validation_stats_list <- lapply(score_types, function(st) {
+  subset_df <- validation[validation$score_type == st, ]
+  if (nrow(subset_df) > 0) {
+    compute_stats_table(subset_df, val_metrics, group_label=st)
+  }
+})
+validation_stats_out <- do.call(rbind, validation_stats_list)
+write.csv(validation_stats_out, file="DATASET_summary_validation.csv", row.names=FALSE)
+
+# --- Sequence redundancy ---
+red_stats <- compute_stats(redcounts$V1, var_name="cluster_size")
+write.csv(red_stats, file="DATASET_summary_redundancy.csv", row.names=FALSE)
+# Also write cluster size frequency table
+cluster_freq <- as.data.frame(table(cluster_size=redcounts$V1))
+cluster_freq$percentage <- round(100 * cluster_freq$Freq / sum(cluster_freq$Freq), 2)
+write.csv(cluster_freq, file="DATASET_summary_redundancy_freq.csv", row.names=FALSE)
+
+# --- Methods ---
+method_counts <- as.data.frame(table(method=methods$method))
+method_counts$percentage <- round(100 * method_counts$Freq / sum(method_counts$Freq), 2)
+method_counts <- method_counts[order(-method_counts$Freq), ]
+write.csv(method_counts, file="DATASET_summary_methods.csv", row.names=FALSE)
+
+cat("Summary CSVs exported: DATASET_summary_*.csv\n")
+
+# Create PDF with improved layout using cairo_pdf for proper UTF-8 support
+# This ensures special characters like Å display correctly
+cairo_pdf(file="DATASET.pdf", width=12, height=10, onefile=TRUE)
+
+# ============================================================================
+# SUMMARY PAGE (minimal — comprehensive statistics in DATASET_summary_*.csv)
+# ============================================================================
+par(mfrow=c(1,1), mar=c(5,5,4,2))
+plot.new()
+text(0.5, 0.95, paste("Dataset Analysis:", dataset_name), cex=2, font=2)
+
+# Basic counts for the title page: all chains of the list and every
+# experimental method, from the methods table (one row per listed chain)
+n_chains <- nrow(methods)
+title_methods <- sort(table(methods$method), decreasing=TRUE)
+method_width <- max(nchar(names(title_methods))) + 1
+
+summary_lines <- sprintf("Number of chains: %d", n_chains)
+for (m in names(title_methods)) {
+  summary_lines <- paste0(summary_lines,
+    sprintf("\n  %-*s %6d (%.1f%%)", method_width, paste0(m, ":"),
+            title_methods[[m]], 100*title_methods[[m]]/n_chains))
+}
+
+text(0.1, 0.80, summary_lines, cex=1.2, family="mono", adj=c(0, 1))
+text(0.1, 0.60, "Comprehensive statistics exported to DATASET_summary_*.csv",
+     cex=1.0, col=col_gray, adj=c(0, 1))
+
+# ============================================================================
+# LIST CHECKS (DATASET_list_summary.csv: data found, eligibility, pairing partners)
+# ============================================================================
+list_file <- "DATASET_list_summary.csv"
+if (file.exists(list_file)) {
+  ls_tab <- read.csv(list_file, header=TRUE, stringsAsFactors=FALSE)
+  section_title <- c(chains="Chains of the list", data="Data found",
+                     eligibility="Eligibility (problem-chain categories)",
+                     pairing="Base pairing", partners="Base-pairing partners")
+  par(mfrow=c(1,1), mar=c(2,2,4,2))
+  plot.new()
+  title(main=paste("List checks:", dataset_name), cex.main=1.6)
+  ls_lines <- character(0)
+  for (s in unique(ls_tab$section)) {
+    sub <- ls_tab[ls_tab$section == s, ]
+    ls_lines <- c(ls_lines, if (length(ls_lines)) "" else NULL,
+                  ifelse(is.na(section_title[s]), s, section_title[s]),
+                  sprintf("  %-66s %7s  %6s", sub$item, format(sub$chains, big.mark=","),
+                          ifelse(is.na(sub$percent), "", sprintf("%.1f%%", sub$percent))))
+  }
+  text(0.0, 1.0, paste(ls_lines, collapse="\n"), adj=c(0, 1), family="mono",
+       cex=min(0.9, 42 / max(length(ls_lines), 1)))
+  text(0.0, 0.0, paste("Per-chain details: DATASET_chains.csv. Partner chains: chains of the",
+                       "same entry with base pairs to the listed chain (model 1)."),
+       adj=c(0, 0), cex=0.8, col=col_gray)
+}
+
+# ============================================================================
+# NtC CONFORMATIONS (2x2 layout)
+# ============================================================================
+par(mfrow=c(2,2), mar=c(4,4,3,2))
+
+# Create uniform breaks for assigned/NANT histograms (perfect mirrors)
+pct_breaks <- seq(0, 100, by=2)
+
+# 1. Percentage of assigned NtCs
+hist_with_density(ntc$pct_assigned,
+                  title="NtC Assignment Rate",
+                  xlab="% of steps with assigned NtC",
+                  col=col_primary,
+                  xlim=c(0,100),
+                  breaks=pct_breaks)
+
+# 2. Average confal score
+hist_with_density(ntc$avg_confal,
+                  title="NtC Conformational Quality (Confal Score)",
+                  xlab="Average confal score",
+                  col=col_tertiary,
+                  xlim=c(0,100))
+
+# 3. Scatter plot: assigned % vs confal score
+plot(ntc$pct_assigned, ntc$avg_confal,
+     main="NtC Quality vs Assignment Rate",
+     xlab="% Assigned", ylab="Average Confal Score",
+     pch=19, col=rgb(0.2, 0.5, 0.7, 0.3), cex=0.8)
+if (nrow(ntc) > 10) {
+  # Linear fit
+  abline(lm(ntc$avg_confal ~ ntc$pct_assigned), col=col_secondary, lwd=2)
+
+  # LOESS smooth
+  fit <- loess(ntc$avg_confal ~ ntc$pct_assigned)
+  assigned_sorted <- sort(ntc$pct_assigned)
+  lines(assigned_sorted, predict(fit, assigned_sorted), col=col_tertiary, lwd=2)
+
+  # Legend with correlation
+  cor_val <- cor(ntc$pct_assigned, ntc$avg_confal, use="complete.obs")
+  legend("bottomright",
+         legend=c(sprintf("Linear (r=%.3f)", cor_val), "LOESS trend"),
+         col=c(col_secondary, col_tertiary), lwd=2, bty="n", cex=0.8)
+}
+
+# ============================================================================
+# BASE PAIRING PATTERNS - Page 1: Classical Histograms (3x2 layout)
+# ============================================================================
+par(mfrow=c(3,2), mar=c(4,4,3,2))
+
+# Classical histograms with density curves
+hist_with_density(pairs$per_res_cWW_same,
+                  title="cWW Pairs (Same Chain)",
+                  xlab="Per-residue count",
+                  col=col_primary)
+
+hist_with_density(pairs$per_res_other_same,
+                  title="Other Pairs (Same Chain)",
+                  xlab="Per-residue count",
+                  col=col_secondary)
+
+hist_with_density(pairs$per_res_cWW_cross,
+                  title="cWW Pairs (Cross Chain)",
+                  xlab="Per-residue count",
+                  col=col_tertiary)
+
+hist_with_density(pairs$per_res_other_cross,
+                  title="Other Pairs (Cross Chain)",
+                  xlab="Per-residue count",
+                  col=col_quaternary)
+
+hist_with_density(pairs$per_res_unpaired,
+                  title="Unpaired Nucleotides",
+                  xlab="Per-residue count",
+                  col=col_gray)
+
+# ============================================================================
+# BASE PAIRING PATTERNS - Page 2: Log Scale + Bar Plots (3x2 layout)
+# ============================================================================
+par(mfrow=c(3,2), mar=c(4,4,3,2))
+
+# Log scale versions for low-frequency detail
+hist_with_density(pairs$per_res_cWW_same,
+                  title="cWW Same Chain (Log Scale)",
+                  xlab="Per-residue count",
+                  col=col_primary,
+                  log_y=TRUE,
+                  exclude_zeros=TRUE)
+
+hist_with_density(pairs$per_res_other_same,
+                  title="Other Same Chain (Log Scale)",
+                  xlab="Per-residue count",
+                  col=col_secondary,
+                  log_y=TRUE,
+                  exclude_zeros=TRUE)
+
+hist_with_density(pairs$per_res_cWW_cross,
+                  title="cWW Cross Chain (Log Scale)",
+                  xlab="Per-residue count",
+                  col=col_tertiary,
+                  log_y=TRUE,
+                  exclude_zeros=TRUE)
+
+hist_with_density(pairs$per_res_other_cross,
+                  title="Other Cross Chain (Log Scale)",
+                  xlab="Per-residue count",
+                  col=col_quaternary,
+                  log_y=TRUE,
+                  exclude_zeros=TRUE)
+
+# Barplot with means
+if (nrow(pairs) > 0) {
+  mean_pairs <- c(
+    mean(pairs$per_res_cWW_same, na.rm=TRUE),
+    mean(pairs$per_res_other_same, na.rm=TRUE),
+    mean(pairs$per_res_cWW_cross, na.rm=TRUE),
+    mean(pairs$per_res_other_cross, na.rm=TRUE),
+    mean(pairs$per_res_unpaired, na.rm=TRUE)
+  )
+
+  barplot(mean_pairs,
+          names.arg=c("cWW\nsame", "Other\nsame", "cWW\ncross", "Other\ncross", "Unpaired"),
+          main="Mean Pairing Composition",
+          ylab="Per-residue count (mean)",
+          col=c(col_primary, col_secondary, col_tertiary, col_quaternary, col_gray),
+          las=1, cex.names=0.8)
+}
+
+# ============================================================================
+# VALENCE GEOMETRY (2x3 layout)
+# ============================================================================
+par(mfrow=c(2,3), mar=c(4,4,3,2))
+
+# Angles
+hist_with_density(valence$pct_preferred[valence$type=="angle"],
+                  title="Bond Angles: Preferred",
+                  xlab="% in preferred region",
+                  col=col_primary)
+
+hist_with_density(valence$pct_allowed[valence$type=="angle"],
+                  title="Bond Angles: Allowed",
+                  xlab="% in allowed region",
+                  col=col_tertiary,
+                  xlim=c(1e-2, 100),
+                  log_y=TRUE,             # Log scale for better detail
+                  log_x=TRUE,             # Log x-axis for skewed distribution
+                  use_smart_breaks=TRUE)
+
+hist_with_density(valence$pct_of_concern[valence$type=="angle"],
+                  title="Bond Angles: Of Concern",
+                  xlab="% of concern",
+                  col=col_quaternary,
+                  xlim=c(1e-2, 100),
+                  log_y=TRUE,             # Log scale for better detail
+                  log_x=TRUE,             # Log x-axis for skewed distribution
+                  use_smart_breaks=TRUE)
+
+# Lengths
+hist_with_density(valence$pct_preferred[valence$type=="length"],
+                  title="Bond Lengths: Preferred",
+                  xlab="% in preferred region",
+                  col=col_primary)
+
+hist_with_density(valence$pct_allowed[valence$type=="length"],
+                  title="Bond Lengths: Allowed",
+                  xlab="% in allowed region",
+                  col=col_tertiary,
+                  xlim=c(1e-2, 100),
+                  log_y=TRUE,             # Log scale for better detail
+                  log_x=TRUE,             # Log x-axis for skewed distribution
+                  use_smart_breaks=TRUE)
+
+hist_with_density(valence$pct_of_concern[valence$type=="length"],
+                  title="Bond Lengths: Of Concern",
+                  xlab="% of concern",
+                  col=col_quaternary,
+                  xlim=c(1e-2, 100),
+                  log_y=TRUE,             # Log scale for better detail
+                  log_x=TRUE,             # Log x-axis for skewed distribution
+                  use_smart_breaks=TRUE)
+
+# ============================================================================
+# VALENCE GEOMETRY - Rare/Ambiguous/Unique (2x3 layout)
+# ============================================================================
+par(mfrow=c(2,3), mar=c(4,4,3,2))
+
+# Angles
+hist_with_density(valence$pct_rare[valence$type=="angle"],
+                  title="Bond Angles: Rare",
+                  xlab="% rare",
+                  col=col_secondary,
+                  xlim=c(1e-2, 100),
+                  log_y=TRUE,
+                  log_x=TRUE,
+                  use_smart_breaks=TRUE)
+
+hist_with_density(valence$pct_ambiguous[valence$type=="angle"],
+                  title="Bond Angles: Ambiguous",
+                  xlab="% ambiguous",
+                  col=col_tertiary,
+                  xlim=c(1e-2, 100),
+                  log_y=TRUE,
+                  log_x=TRUE,
+                  use_smart_breaks=TRUE)
+
+hist_with_density(valence$pct_unique[valence$type=="angle"],
+                  title="Bond Angles: Unique",
+                  xlab="% unique",
+                  col=col_quaternary,
+                  xlim=c(1e-2, 100),
+                  log_y=TRUE,
+                  log_x=TRUE,
+                  use_smart_breaks=TRUE)
+
+# Lengths
+hist_with_density(valence$pct_rare[valence$type=="length"],
+                  title="Bond Lengths: Rare",
+                  xlab="% rare",
+                  col=col_secondary,
+                  xlim=c(1e-2, 100),
+                  log_y=TRUE,
+                  log_x=TRUE,
+                  use_smart_breaks=TRUE)
+
+hist_with_density(valence$pct_ambiguous[valence$type=="length"],
+                  title="Bond Lengths: Ambiguous",
+                  xlab="% ambiguous",
+                  col=col_tertiary,
+                  xlim=c(1e-2, 100),
+                  log_y=TRUE,
+                  log_x=TRUE,
+                  use_smart_breaks=TRUE)
+
+hist_with_density(valence$pct_unique[valence$type=="length"],
+                  title="Bond Lengths: Unique",
+                  xlab="% unique",
+                  col=col_quaternary,
+                  xlim=c(1e-2, 100),
+                  log_y=TRUE,
+                  log_x=TRUE,
+                  use_smart_breaks=TRUE)
+
+# ============================================================================
+# SEQUENCE REDUNDANCY
+# ============================================================================
+par(mfrow=c(1,1), mar=c(5,5,4,2))
+
+hist_with_density(redcounts$V1,
+                  title="Sequence Cluster Sizes",
+                  xlab="Number of similar sequences per cluster",
+                  col=col_tertiary,
+                  log_y=TRUE)  # Log scale for skewed distribution
+
+# Add vertical line at median
+abline(v=median(redcounts$V1, na.rm=TRUE), col=col_quaternary, lwd=2, lty=2)
+
+# ============================================================================
+# VALIDATION: X-RAY STRUCTURES (2x2 layout)
+# ============================================================================
+# chains with a validation score of each type (R = X-ray RSCC, Q = cryo-EM Q-score)
+n_xray <- sum(validation$score_type == "R", na.rm=TRUE)
+n_em <- sum(validation$score_type == "Q", na.rm=TRUE)
+if (n_xray > 0) {
+  par(mfrow=c(2,2), mar=c(4,4,3,2))
+
+  xray_res <- as.numeric(validation$resolution[validation$score_type=="R"])
+  xray_rscc <- as.numeric(validation$avg_score[validation$score_type=="R"])
+  xray_unobs <- as.numeric(validation$fraction_unobserved[validation$score_type=="R"])
+
+  # Resolution
+  hist_with_density(xray_res,
+                    title="X-ray: Resolution",
+                    xlab="Resolution (Å)",
+                    col=col_primary)
+
+  # RSCC
+  hist_with_density(xray_rscc,
+                    title="X-ray: RSCC Score",
+                    xlab="Average RSCC",
+                    col=col_secondary)
+
+  # Fraction unobserved
+  hist_with_density(xray_unobs,
+                    title="X-ray: Fraction Unobserved",
+                    xlab="Fraction unobserved",
+                    col=col_quaternary)
+
+  # Resolution vs RSCC (clip negative RSCC to ylim=0-1)
+  n_neg_rscc <- sum(xray_rscc < 0, na.rm=TRUE)
+  keep <- !is.na(xray_res) & !is.na(xray_rscc) & xray_rscc >= 0
+  xray_res_plot <- xray_res[keep]
+  xray_rscc_plot <- xray_rscc[keep]
+
+  plot(xray_res_plot, xray_rscc_plot,
+       main="X-ray: Resolution vs RSCC",
+       xlab="Resolution (Å)", ylab="RSCC",
+       ylim=c(0, 1),
+       pch=19, col=rgb(0.2, 0.5, 0.7, 0.3), cex=0.8)
+  if (length(xray_res_plot) > 10) {
+    fit <- loess(xray_rscc_plot ~ xray_res_plot)
+    res_sorted <- sort(xray_res_plot)
+    lines(res_sorted, predict(fit, res_sorted), col=col_secondary, lwd=2)
+    legend("topright", legend="LOESS trend", col=col_secondary, lwd=2, bty="n", cex=0.8)
+  }
+  if (n_neg_rscc > 0) {
+    mtext(sprintf("%d negative RSCC values excluded", n_neg_rscc),
+          side=3, line=0, cex=0.8, col=col_quaternary)
+  }
+}
+
+# ============================================================================
+# VALIDATION: CRYO-EM STRUCTURES (2x2 layout)
+# ============================================================================
+if (n_em > 1) {
+  par(mfrow=c(2,2), mar=c(4,4,3,2))
+
+  em_res <- as.numeric(validation$resolution[validation$score_type=="Q"])
+  em_qscore <- as.numeric(validation$avg_score[validation$score_type=="Q"])
+  em_unobs <- as.numeric(validation$fraction_unobserved[validation$score_type=="Q"])
+
+  # Resolution
+  hist_with_density(em_res,
+                    title="Cryo-EM: Resolution",
+                    xlab="Resolution (Å)",
+                    col=col_primary)
+
+  # Q-score
+  hist_with_density(em_qscore,
+                    title="Cryo-EM: Q-score",
+                    xlab="Average Q-score",
+                    col=col_secondary)
+
+  # Fraction unobserved
+  hist_with_density(em_unobs,
+                    title="Cryo-EM: Fraction Unobserved",
+                    xlab="Fraction unobserved",
+                    col=col_quaternary)
+
+  # Resolution vs Q-score (clip negative Q-scores to ylim=0-1)
+  n_neg_qscore <- sum(em_qscore < 0, na.rm=TRUE)
+  keep <- !is.na(em_res) & !is.na(em_qscore) & em_qscore >= 0
+  em_res_plot <- em_res[keep]
+  em_qscore_plot <- em_qscore[keep]
+
+  plot(em_res_plot, em_qscore_plot,
+       main="Cryo-EM: Resolution vs Q-score",
+       xlab="Resolution (Å)", ylab="Q-score",
+       ylim=c(0, 1),
+       pch=19, col=rgb(0.7, 0.3, 0.5, 0.3), cex=0.8)
+  if (length(em_res_plot) > 10) {
+    fit <- loess(em_qscore_plot ~ em_res_plot)
+    res_sorted <- sort(em_res_plot)
+    lines(res_sorted, predict(fit, res_sorted), col=col_secondary, lwd=2)
+    legend("topright", legend="LOESS trend", col=col_secondary, lwd=2, bty="n", cex=0.8)
+  }
+  if (n_neg_qscore > 0) {
+    mtext(sprintf("%d negative Q-score values excluded", n_neg_qscore),
+          side=3, line=0, cex=0.8, col=col_quaternary)
+  }
+}
+
+# ============================================================================
+# UCQS (unified chain quality score; DATASET_UCQS_stats.csv from grep_ucqs)
+# Only X-ray and cryo-EM values are quality measures: other methods carry a substitute
+# value (100) and X-ray/cryo-EM values >= 100 are penalties of entries without
+# model-to-map fit data, so both are counted, not plotted. Lower is better.
+# ============================================================================
+ucqs_file <- "DATASET_UCQS_stats.csv"
+if (file.exists(ucqs_file)) {
+  ucqs <- read.csv(ucqs_file, header=TRUE)
+  ucqs$UCQS <- suppressWarnings(as.numeric(ucqs$UCQS))
+  ucqs$resolution <- suppressWarnings(as.numeric(ucqs$resolution))
+  u_meth <- c("X-ray", "cryo-EM")
+  u_col <- c("X-ray"=col_primary, "cryo-EM"=col_secondary)
+  u_ok <- ucqs$method %in% u_meth & !is.na(ucqs$UCQS) & ucqs$UCQS < 100
+  u <- ucqs[u_ok, ]
+  n_u_missing <- sum(is.na(ucqs$UCQS))
+  n_u_other <- sum(!(ucqs$method %in% u_meth) & !is.na(ucqs$UCQS))
+  n_u_penalty <- sum(ucqs$method %in% u_meth & !is.na(ucqs$UCQS) & ucqs$UCQS >= 100)
+
+  # summary table (per method and together)
+  u_stats <- do.call(rbind, c(
+    lapply(u_meth, function(m) if (any(u$method == m))
+      cbind(group=m, compute_stats(u$UCQS[u$method == m], var_name="UCQS"))),
+    list(cbind(group="X-ray+cryo-EM", compute_stats(u$UCQS, var_name="UCQS")))))
+  u_stats$n_penalty_ge100 <- c(sapply(u_meth[u_meth %in% u$method], function(m)
+    sum(ucqs$method == m & !is.na(ucqs$UCQS) & ucqs$UCQS >= 100)), n_u_penalty)
+  write.csv(u_stats, file="DATASET_summary_ucqs.csv", row.names=FALSE)
+
+  if (nrow(u) > 1) {
+    par(mfrow=c(2,2), mar=c(4.5,4.5,3,2))
+    u_lim <- range(u$UCQS)
+    u_breaks <- 10^seq(floor(log10(u_lim[1]) * 20) / 20, ceiling(log10(u_lim[2]) * 20) / 20, by=0.05)
+    u_ticks <- c(2, 3, 5, 7, 10, 15, 20, 30, 50, 70)
+    u_ticks <- u_ticks[u_ticks >= min(u_breaks) & u_ticks <= max(u_breaks)]
+    u_present <- u_meth[u_meth %in% u$method]
+
+    # 1. stacked histogram on a log axis
+    cnt <- sapply(u_present, function(m)
+      hist(u$UCQS[u$method == m], breaks=u_breaks, plot=FALSE)$counts)
+    cnt <- matrix(cnt, ncol=length(u_present))
+    plot(NA, xlim=range(u_breaks), ylim=c(0, max(rowSums(cnt)) * 1.08), log="x", xaxt="n",
+         xlab="UCQS (log axis; lower is better)", ylab="Chains", las=1,
+         main="UCQS distribution", cex.main=1.2, cex.axis=0.9)
+    axis(1, at=u_ticks, labels=u_ticks, cex.axis=0.9)
+    lo <- head(u_breaks, -1); hi <- u_breaks[-1]; base <- rep(0, length(lo))
+    for (j in seq_along(u_present)) {
+      rect(lo, base, hi, base + cnt[, j], col=u_col[u_present[j]], border="white")
+      base <- base + cnt[, j]
+    }
+    legend("topright", bty="n", cex=0.85, fill=u_col[u_present],
+           legend=sprintf("%s (n=%s, median %.1f)", u_present,
+                          format(sapply(u_present, function(m) sum(u$method == m)), big.mark=","),
+                          sapply(u_present, function(m) median(u$UCQS[u$method == m]))))
+
+    # 2. UCQS vs resolution
+    plot(u$resolution, u$UCQS, log="y", yaxt="n", las=1,
+         xlab="Resolution (Å)", ylab="UCQS (log axis)", main="UCQS vs resolution",
+         pch=19, cex=0.6, col=adjustcolor(u_col[u$method], alpha.f=0.35), cex.main=1.2, cex.axis=0.9)
+    axis(2, at=u_ticks, labels=u_ticks, las=1, cex.axis=0.9)
+    # resolution is one of the score's inputs, so a correlation is expected; the per-method
+    # trends show whether X-ray and cryo-EM chains of the same resolution score alike
+    u_leg <- u_present
+    for (j in seq_along(u_present)) {
+      m <- u_present[j]
+      k <- u$method == m & !is.na(u$resolution)
+      if (sum(k) > 10 && length(unique(u$resolution[k])) > 3) {
+        rho <- suppressWarnings(cor(u$resolution[k], u$UCQS[k], method="spearman"))
+        u_leg[j] <- sprintf("%s (Spearman r = %.2f)", m, rho)
+        fit <- tryCatch(loess(log10(UCQS) ~ resolution, data=u[k, ]), error=function(e) NULL)
+        if (!is.null(fit)) {
+          xs <- seq(min(u$resolution[k]), max(u$resolution[k]), length.out=100)
+          lines(xs, 10^predict(fit, data.frame(resolution=xs)), col=u_col[m], lwd=2.5)
+        }
+      }
+    }
+    legend("topleft", bty="n", cex=0.85, pch=19, lwd=2.5, col=u_col[u_present], legend=u_leg)
+
+    # 3. cumulative distributions per method
+    plot(NA, xlim=range(u_breaks), ylim=c(0, 100), log="x", xaxt="n", las=1,
+         xlab="UCQS (log axis)", ylab="% of chains with UCQS ≤ x",
+         main="Cumulative UCQS distribution", cex.main=1.2, cex.axis=0.9)
+    axis(1, at=u_ticks, labels=u_ticks, cex.axis=0.9)
+    abline(h=c(25, 50, 75), col="gray85", lty=3)
+    for (m in u_present) {
+      e <- ecdf(u$UCQS[u$method == m])
+      xs <- sort(unique(u$UCQS[u$method == m]))
+      lines(xs, 100 * e(xs), type="s", col=u_col[m], lwd=2)
+    }
+    legend("bottomright", bty="n", cex=0.85, lwd=2, col=u_col[u_present], legend=u_present)
+
+    # 4. counts of chains not plotted
+    plot.new()
+    title(main="Chains in the UCQS file", cex.main=1.2)
+    u_txt <- c(
+      sprintf("%-38s %7s", "chains in the list", format(nrow(ucqs), big.mark=",")),
+      sprintf("%-38s %7s", "plotted (X-ray / cryo-EM, UCQS < 100)", format(nrow(u), big.mark=",")),
+      sprintf("%-38s %7s", "X-ray / cryo-EM, UCQS >= 100 (penalty)", format(n_u_penalty, big.mark=",")),
+      sprintf("%-38s %7s", "other methods (substitute value)", format(n_u_other, big.mark=",")),
+      sprintf("%-38s %7s", "no UCQS", format(n_u_missing, big.mark=",")),
+      "",
+      sprintf("%-38s %7s", "quantiles (plotted)", ""),
+      sprintf("  %-36s %7.2f", c("10 %", "25 %", "median", "75 %", "90 %"),
+              quantile(u$UCQS, c(0.1, 0.25, 0.5, 0.75, 0.9))))
+    text(0.02, 0.95, paste(u_txt, collapse="\n"), adj=c(0, 1), family="mono", cex=0.95)
+    text(0.02, 0.08, "UCQS >= 100: entries without per-residue model-to-map fit data;\nother methods carry a substitute value of 100.",
+         adj=c(0, 0), cex=0.8, col=col_gray)
+  }
+}
+
+# ============================================================================
+# EXPERIMENTAL METHODS
+# ============================================================================
+par(mfrow=c(1,1), mar=c(8,5,4,2))
+
+method_counts <- table(methods$method)
+method_counts <- sort(method_counts, decreasing=TRUE)
+
+# Set ylim to leave space for percentage labels above bars
+y_max <- max(method_counts) * 1.15
+
+barplot(method_counts,
+        main="Experimental Methods Distribution",
+        ylab="Number of chains",
+        col=col_primary,
+        las=2,
+        cex.names=0.8,
+        ylim=c(0, y_max))
+
+# Add percentages on bars
+pct <- round(100 * method_counts / sum(method_counts), 1)
+text(x=seq_along(method_counts) * 1.2 - 0.5,
+     y=method_counts + max(method_counts)*0.05,
+     labels=paste0(pct, "%"),
+     cex=0.8)
+
+dev.off()
+
+# Print summary to console
+cat("\n=== Dataset Analysis Complete ===\n")
+cat(sprintf("Dataset: %s\n", dataset_name))
+cat(sprintf("Total chains: %d\n", n_chains))
+for (m in names(title_methods)) {
+  cat(sprintf("%s: %d (%.1f%%)\n", m, title_methods[[m]], 100*title_methods[[m]]/n_chains))
+}
+cat(sprintf("PDF generated: %s.pdf\n", dataset_name))
+cat("=================================\n\n")
