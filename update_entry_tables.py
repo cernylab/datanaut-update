@@ -44,7 +44,8 @@ import sys
 import tempfile
 import traceback
 from collections import defaultdict
-from multiprocessing import Pool
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "lib"))
@@ -323,14 +324,20 @@ def main():
     log(f"{len(ids)} entries to process, {len(remove)} to remove")
 
     new_rows, problems = {}, defaultdict(list)
-    with Pool(args.jobs) as pool:
-        for pdbid, rows, msgs in pool.imap_unordered(entry_tables, ids):
+    # ProcessPoolExecutor with "fork": the workers inherit the parameters set above (the
+    # default of Python >= 3.14 is forkserver); a killed worker (e.g. out of memory) stops
+    # the run with BrokenProcessPool, where multiprocessing.Pool would wait forever
+    fork = multiprocessing.get_context("fork")
+    with ProcessPoolExecutor(args.jobs, mp_context=fork) as pool:
+        for fut in as_completed([pool.submit(entry_tables, p) for p in ids]):
+            pdbid, rows, msgs = fut.result()
             new_rows[pdbid] = rows
             problems[pdbid] += msgs
-        if not args.no_valence:
-            with Pool(max(1, args.jobs // DNATCO_JOBS_DIVISOR)) as vpool:
-                for pdbid, msgs in vpool.imap_unordered(entry_valence, ids):
-                    problems[pdbid] += msgs
+    if not args.no_valence:
+        with ProcessPoolExecutor(max(1, args.jobs // DNATCO_JOBS_DIVISOR), mp_context=fork) as vpool:
+            for fut in as_completed([vpool.submit(entry_valence, p) for p in ids]):
+                pdbid, msgs = fut.result()
+                problems[pdbid] += msgs
 
     # methods table: replace the rows of the processed and removed entries
     kept = []

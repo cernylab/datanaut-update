@@ -46,7 +46,9 @@ import os
 import re
 import sys
 from collections import OrderedDict
-from multiprocessing import Pool, cpu_count
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import cpu_count
 
 from Bio.Align import PairwiseAligner, substitution_matrices
 
@@ -88,6 +90,14 @@ for _c in _matrix.alphabet:
     _matrix[_c, _c] += TIE_EPS
 ALIGNER = PairwiseAligner(mode="local", substitution_matrix=_matrix,
                           open_gap_score=-50, extend_gap_score=-50)
+
+
+# Worker pools: ProcessPoolExecutor with the "fork" start method (the workers inherit the
+# parameters set in main(); the default of Python >= 3.14 is forkserver). A killed worker
+# (e.g. out of memory) stops the run with BrokenProcessPool, where multiprocessing.Pool
+# would lose its task and wait forever.
+def worker_pool(n):
+    return ProcessPoolExecutor(n, mp_context=multiprocessing.get_context("fork"))
 
 
 def log(*args):
@@ -298,8 +308,8 @@ def full_clustering(entries, ptype, nproc, multiresol, nonclustered):
     pairs = [(a, b) for a in seq_list for b in seq_list if candidate(a, b)]
     log(f"{ptype}: {len(seq_list)} sequences, aligning {len(pairs)} pairs using {nproc} processes")
     matches = OrderedDict()
-    with Pool(nproc) as pool:
-        for a, b, alna, alnb in pool.imap(align_pair, pairs, chunksize=64):
+    with worker_pool(nproc) as pool:
+        for a, b, alna, alnb in pool.map(align_pair, pairs, chunksize=64):
             if alna is not None:
                 matches.setdefault(a, []).append((b, alna, alnb))
     similar = set(matches) | {b for m in matches.values() for b, _, _ in m}
@@ -368,8 +378,8 @@ def add_entries(groups, entries, targets, ptype, nproc, given_only, multiresol, 
     log(f"{ptype}: {len(new_seqs)} new sequences, aligning {len(pairs)} pairs using {nproc} processes")
     matches = {}
     if pairs:
-        with Pool(nproc) as pool:
-            for a, b, alna, alnb in pool.imap(align_pair, pairs, chunksize=16):
+        with worker_pool(nproc) as pool:
+            for a, b, alna, alnb in pool.map(align_pair, pairs, chunksize=16):
                 if alna is not None:
                     matches.setdefault(a, []).append((b, alna, alnb))
 

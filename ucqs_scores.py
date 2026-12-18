@@ -59,7 +59,8 @@ import sys
 import traceback
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
-from multiprocessing import Pool
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 
 import gemmi
 
@@ -619,8 +620,16 @@ def main():
     out = sys.stdout if args.output == "-" else open_text(args.output, "w")
     w = csv.DictWriter(out, fieldnames=OUTPUT_HEADER, lineterminator="\n")
     w.writeheader()
-    pool = Pool(args.jobs) if args.jobs > 1 else None
-    results = pool.imap(process_entry, items, chunksize=1) if pool else map(process_entry, items)
+    pool = None
+    if args.jobs > 1:
+        # The CCD (several GB in memory) is read once here, before the workers are forked, so
+        # they share it (copy-on-write) instead of each reading its own copy. "fork" is
+        # requested explicitly (the default start method of Python >= 3.14 is forkserver).
+        # ProcessPoolExecutor: a killed worker (e.g. out of memory) stops the run with
+        # BrokenProcessPool; multiprocessing.Pool would lose its task and wait forever.
+        clashscore_per_chain.get_ccd()
+        pool = ProcessPoolExecutor(args.jobs, mp_context=multiprocessing.get_context("fork"))
+    results = pool.map(process_entry, items) if pool else map(process_entry, items)
     n_rows = n_entries = 0
     statuses = []
     for rows, src, z, status in results:
@@ -633,7 +642,7 @@ def main():
             total[k].update(c)
         zero += z
     if pool:
-        pool.close()
+        pool.shutdown()
     if out is not sys.stdout:
         out.close()
     if args.status:
